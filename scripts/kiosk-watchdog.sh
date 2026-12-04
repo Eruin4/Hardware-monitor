@@ -13,7 +13,8 @@ while true; do
         flock -x 9
         if (( fail_count >= 2 )); then
             logger -t kiosk-watchdog \
-                "dashboard recovered after ${fail_count} failed probes -> restarting app" || true
+                "dashboard recovered after ${fail_count} failed probes -> restarting app" ||
+                echo "Cannot log dashboard recovery after $fail_count failed probes" >&2
             if ! stop_dashboard; then
                 flock -u 9
                 sleep 30
@@ -22,8 +23,9 @@ while true; do
         fi
         fail_count=0
         if ! dashboard_running; then
-            logger -t kiosk-watchdog "dashboard app not running -> launching" || true
-            launch_dashboard || true
+            logger -t kiosk-watchdog "dashboard app not running -> launching" ||
+                echo "Cannot log dashboard launch attempt" >&2
+            launch_dashboard || echo "Cannot launch dashboard; see $log" >&2
         fi
         flock -u 9
     else

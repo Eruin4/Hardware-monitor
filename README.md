@@ -1,5 +1,12 @@
 # RTK native hardware monitor
 
+## 2026-11-08 miniPC display deployment
+
+The operational display now runs on miniserver (192.168.0.5), using Xorg/Openbox and the native C/GTK app.
+The main server kiosk watchdog is disabled. The miniPC feed retains PC/server telemetry and adds service health at the footer.
+See [minipc-ops/README.md](../minipc-ops/README.md) for current collection, display policy and operation details.
+
+
 A C / GTK 3 / Cairo telemetry display for the dedicated 1200×1920 monitor.
 
 The display uses a monochrome canvas and two identical 610-point host cards.
@@ -8,22 +15,20 @@ Both cards share the same renderer, spacing, headings, type scale and order:
 - Compact machine name and connection state.
 - CPU utilization, memory utilization and CPU temperature, each with a large
   number and history trace.
-- Device-specific details: GPU utilization, temperature and power on the PC;
-  1/5/15-minute load averages on the server.
+- GPU utilization, temperature and power in the same positions on both hosts.
+- VRAM capacity, GPU model and power limit when supplied by the collector.
 - Memory capacity and usage bar, followed by download and upload rates with
-  separate history traces. Agent version or uptime sits under memory capacity.
+  separate history traces. Agent version or uptime sits under VRAM capacity.
   Network rates use decimal Mbps/Kbps, converted from feed bytes/second (×8).
 
 Room temperature and humidity live in a separate environment strip. The bottom
-panel contains up to three filesystems and twelve temperature sensors, sorted
-by name; overflow reports `+N more`. Missing values show an em dash. A lost feed
-retains the snapshot and labels the cards stale; current network readings are
-withheld when the associated feed is unavailable.
-
-Text and graphs use only grayscale. Threshold crossings brighten readings to
-white; short ticks mark the thresholds on history plots. Thresholds remain
-90% memory, 85°C PC CPU, 80°C GPU, 75°C server temperature and 90% disk usage.
-The top masthead and machine titles stay compact so telemetry gets the space.
+panel contains three server filesystems, one NVMe composite temperature, and a
+compact miniPC panel showing CPU load/package temperature, RAM, system disk,
+network rates and uptime. Per-core, ACPI and duplicate NVMe sub-sensors are not
+displayed. PC and server headings both show the actual report age. GPU model
+names and configured power limits are omitted; measured GPU watts remain.
+Missing readings use an em dash, and the last valid SSD temperature is retained
+when a partial source poll omits it.
 
 ## Build
 
@@ -31,7 +36,8 @@ On Ubuntu, install the compiler and development libraries:
 
 ```sh
 sudo apt-get install -y build-essential pkg-config libgtk-3-dev libsoup-3.0-dev libjson-glib-dev
-cd /home/eruin/project/rtk-hardware-monitor
+cd ~/project/minipc/rtk-hardware-monitor  # on eruinserver
+# cd ~/project/rtk-hardware-monitor      # on miniserver
 make
 make check
 make preview
@@ -69,7 +75,7 @@ Run in a graphical session:
   the existing workaround for Mutter direct-scanout transitions.
 - Supports SIGINT/SIGTERM with cancellation and draining of pending requests.
 
-## Deployment status
+## Legacy desktop launchers
 
 The native launchers are `scripts/restart-kiosk.sh` and
 `scripts/kiosk-watchdog.sh`. They find the binary beside the `scripts/` directory
@@ -85,13 +91,31 @@ user with no group/other access. Logs and lock files live in its private
 `hardware-dashboard.log`. `flock` (util-linux) prevents duplicate watchdogs and
 serializes manual restarts with watchdog actions. A restart returns failure if
 the executable is missing, the old process does not stop, or the new one exits.
-The `eruin-kiosk-watchdog.service` user service is expected to own the watchdog;
-its unit is not included here.
+On the main server, the former `eruin-kiosk-watchdog.service` is disabled.
+The miniPC display runs under `minipc-kiosk.service`.
 
-`scripts/move-kiosk-to-dp.sh` is a legacy Firefox launcher with hard-coded monitor
-and account settings. It does not place the native dashboard; do not use it for
-native deployment. `scripts/configure-korean-input.sh` changes the original
-account's desktop input/font settings and is also host-specific. Neither script
-is part of the native launch path. Earlier Python/WebKit implementations and
-backups mentioned in older documentation are not included in this source tree.
+The retired Firefox placement and original-account input/font setup scripts
+have been removed. The native launchers above remain available for deployment.
+Earlier Python/WebKit implementations and backups mentioned in older
+documentation are not included in this source tree.
 CPU and power savings have not been benchmarked.
+
+## Code antislop check
+
+Run `python3 scripts/antislop.py .` (or `make check-antislop`) for offline C and
+shell checks. Use `python3 scripts/antislop.py . --json` for JSON findings and
+`python3 tests/test_antislop.py` (or `make test-antislop`) for offline fixtures.
+Both targets are included in `make check`. Python 3 uses only its standard library.
+
+Rules, severities, file exclusions and license recognition live in
+`scripts/antislop-rules.json`; `--config PATH` selects another configuration.
+Diagnostics use `file:line:rule:message`; JSON also includes severity and secret
+kind. Secret diagnostics never include matched values. Stub bodies and potential
+credentials are errors; other rules are warnings. Exit status is 1 for any error,
+0 for warnings only or no findings, and 2 for invalid input/configuration.
+
+For an intentional pattern, add `antislop: ignore` with a reason in a comment on
+the same line, or immediately above it. Generated C files, vendor directories,
+license comments and deliberately failing fixtures are excluded by config.
+These conservative lexical checks need review: they cannot prove arbitrary C or
+shell control flow, infer intent, or find every kind of credential.
