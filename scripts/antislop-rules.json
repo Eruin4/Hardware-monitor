@@ -1,0 +1,216 @@
+{
+  "reference": {
+    "requested": "https://github.com/knoopx/eslint-antislop",
+    "status": "404 from GitHub repository, API and raw README on 2026-10-16; unavailable",
+    "available_comparison": "https://github.com/YousufRasheed/eslint-antislop/tree/411197ac262552b7ec8bfbc10d023a9585bbd6e2",
+    "continue": "https://github.com/continuedev/continue/blob/a4950924f797fe32b23624aca51d8a3d049e11a1/.continue/checks/anti-slop.md"
+  },
+  "extensions": {
+    ".c": "c",
+    ".h": "c",
+    ".sh": "shell"
+  },
+  "exclude_directories": [
+    ".git",
+    "vendor",
+    "node_modules",
+    "third_party",
+    "__pycache__"
+  ],
+  "exclude": [
+    "tests/antislop/**",
+    "**/tests/antislop/**",
+    "*.generated.c",
+    "**/*.generated.c"
+  ],
+  "ignore_pattern": "antislop:\\s*ignore\\b",
+  "license_pattern": "(?i)\\b(?:SPDX-License-Identifier|copyright|licensed under|permission is hereby granted|redistribution and use)\\b",
+  "rules": [
+    {
+      "id": "obvious-comment",
+      "scope": "comment",
+      "patterns": [
+        "\\b(?:increment|decrement)\\s+(?:the\\s+)?\\w+(?:\\s+by\\s+1)?\\b",
+        "\\b(?:return (?:the )?(?:result|value)|set \\w+ to (?:zero|0)|loop (?:over|through) (?:the )?\\w+)\\b",
+        "\\b(?:build|compile|run) with (?:make|gcc|clang|bash)\\b",
+        "\\b(?:one|a single) (?:multiply|multiplication|division|addition|subtraction)\\b",
+        "\\b(?:initialize|initialise) (?:the )?(?:variable|counter|array)\\b"
+      ],
+      "message": "comment restates an operation",
+      "severity": "warning"
+    },
+    {
+      "id": "step-comment",
+      "scope": "comment",
+      "patterns": [
+        "\\bStep\\s+\\d+\\s*[:.)-]",
+        "^\\s*(?://|/\\*|\\*|#)\\s*\\d+[.)]\\s+"
+      ],
+      "message": "numbered step commentary",
+      "severity": "warning"
+    },
+    {
+      "id": "narrator-comment",
+      "scope": "comment",
+      "patterns": [
+        "\\bThis (?:function|method|script|code|block)\\s+(?:handles|does|is|will|creates|returns|performs)\\b",
+        "\\b(?:Here we|Now we|Next we|We (?:will|need to))\\b",
+        "\\bReturns (?:the )?(?:drawn )?(?:width|height|value|result)\\b"
+      ],
+      "message": "narration adds no implementation constraint",
+      "severity": "warning"
+    },
+    {
+      "id": "section-divider",
+      "scope": "comment",
+      "patterns": [
+        "(?:^|\\s)[=*_\\-]{4,}(?:\\s|$|\\*/)"
+      ],
+      "message": "ASCII section divider",
+      "severity": "warning"
+    },
+    {
+      "id": "hedging-comment",
+      "scope": "comment",
+      "patterns": [
+        "\\b(?:should work|probably fine|might fail|hopefully|I think this)\\b"
+      ],
+      "message": "hedging commentary",
+      "severity": "warning"
+    },
+    {
+      "id": "placeholder-marker",
+      "scope": "comment",
+      "patterns": [
+        "\\b(?:TODO|FIXME|XXX)\\b"
+      ],
+      "message": "unresolved placeholder marker",
+      "severity": "warning"
+    },
+    {
+      "id": "stub-body",
+      "scope": "literal-code",
+      "patterns": [
+        "\\bnot[ _-]+implemented\\b"
+      ],
+      "message": "stub implementation",
+      "severity": "error"
+    },
+    {
+      "id": "stub-body-c",
+      "scope": "code",
+      "patterns": [
+        "^\\s*(?:(?:static|inline|extern)\\s+)*(?:void|int|char|double|float|gboolean|gint|[A-Z]\\w*)\\s+\\**\\s*\\w+\\s*\\([^;{}]*\\)\\s*\\{\\s*(?:return(?:\\s+(?:0|NULL|FALSE|-1))?\\s*;\\s*)?\\}"
+      ],
+      "message": "constant-only or empty function body; verify intent",
+      "severity": "error",
+      "languages": [
+        "c"
+      ]
+    },
+    {
+      "id": "stub-body-shell",
+      "scope": "code",
+      "patterns": [
+        "^\\s*(?:function\\s+)?\\w+\\s*\\(\\s*\\)\\s*\\{\\s*(?::|return(?:\\s+[01])?)\\s*;?\\s*\\}"
+      ],
+      "message": "no-op shell function body; verify intent",
+      "severity": "error",
+      "languages": [
+        "shell"
+      ]
+    },
+    {
+      "id": "commented-code",
+      "scope": "comment",
+      "patterns": [
+        "^\\s*(?://|/\\*|\\*|#)\\s*(?:if\\s*\\(|for\\s*\\(|while\\s*\\(|return\\b[^\\n]*;|(?:static\\s+)?(?:int|char|double|float|void)\\s+\\w+\\s*[=;(]|\\w+\\s*\\([^\\n]*\\)\\s*;|\\w+\\s*(?:\\+\\+|--|=[^=])[^\\n]*;)",
+        "^\\s*#\\s*(?:echo\\s|printf\\s|export\\s+\\w+=|(?:systemctl|curl|pkill|rm|mkdir)\\s|\\w+=[\\'\\\"$\\w])"
+      ],
+      "message": "commented-out code",
+      "severity": "warning"
+    },
+    {
+      "id": "empty-error-handler",
+      "scope": "code",
+      "patterns": [
+        "\\bif\\s*\\([^{};\\n]*(?:\\berror\\b|\\bfailed\\b)[^{};\\n]*\\)\\s*\\{\\s*\\}",
+        "\\bif\\s+![^\\n;]*(?:;\\s*|\\n\\s*)then\\s*(?::\\s*;?\\s*)?fi\\b",
+        "\\|\\|\\s*\\{\\s*(?::\\s*;?\\s*)?\\}"
+      ],
+      "message": "empty error-handling branch",
+      "severity": "warning"
+    },
+    {
+      "id": "silent-fallback",
+      "scope": "code",
+      "patterns": [
+        "\\|\\|\\s*(?:true\\b|:(?=\\s|;|$))",
+        "\\b(?:g_clear_error\\s*\\(\\s*&\\w+\\s*\\)|\\(void\\)\\s*\\w+\\s*\\([^;\\n]*\\))\\s*;\\s*return\\s+(?:0|TRUE)\\s*;"
+      ],
+      "message": "error discarded by a success fallback",
+      "severity": "warning"
+    },
+    {
+      "id": "generic-error",
+      "scope": "literal-code",
+      "patterns": [
+        "\\b(?:echo|printf|g_printerr|g_warning|g_error|perror)\\s*(?:\\(\\s*)?[\\'\\\"](?:error|failed|failure|an error occurred|something went wrong)[.!]?(?:\\\\n)?[\\'\\\"]",
+        "\\bfprintf\\s*\\(\\s*stderr\\s*,\\s*\"(?:error|failed|failure)[.!]?(?:\\\\n)?\""
+      ],
+      "message": "error message lacks operation and context",
+      "severity": "warning"
+    },
+    {
+      "id": "dead-code",
+      "scope": "code",
+      "patterns": [
+        "^\\s*#\\s*if\\s+0\\b",
+        "\\b(?:if|while)\\s*\\(\\s*(?:0|FALSE|false)\\s*\\)",
+        "^\\s*(?:return\\b[^;{}]*;|(?:exit|return)\\s+\\d+\\s*;?)\\s*\\n\\s*(?!(?:else|case|default)\\b)[A-Za-z_]\\w*\\s*(?:\\([^{};\\n]*\\)|=[^{};\\n]+)\\s*;?"
+      ],
+      "message": "disabled or unreachable code candidate; verify before removal",
+      "severity": "warning"
+    },
+    {
+      "id": "hardcoded-secret",
+      "scope": "raw",
+      "patterns": [
+        {
+          "regex": "\\b(?:AKIA|ASIA)[A-Z0-9]{16}\\b",
+          "kind": "aws-access-key"
+        },
+        {
+          "regex": "\\bgh[pousr]_[A-Za-z0-9]{20,}\\b",
+          "kind": "github-token"
+        },
+        {
+          "regex": "\\bgithub_pat_[A-Za-z0-9_]{20,}\\b",
+          "kind": "github-token"
+        },
+        {
+          "regex": "\\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\\b",
+          "kind": "api-token"
+        },
+        {
+          "regex": "-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
+          "kind": "private-key"
+        },
+        {
+          "regex": "\\b(?:api[_-]?key|secret|client[_-]?secret|password|passwd|access[_-]?token|auth[_-]?token|token)\\s*(?:=|:)\\s*[\\'\\\"][^\\'\\\"\\n$`]{8,}[\\'\\\"]",
+          "kind": "assigned-credential"
+        },
+        {
+          "regex": "\\b(?:API_KEY|SECRET|PASSWORD|TOKEN)\\s+\"[^\"\\n$`]{8,}\"",
+          "kind": "defined-credential"
+        },
+        {
+          "regex": "\\b(?:api[_-]?key|secret|client[_-]?secret|password|passwd|access[_-]?token|auth[_-]?token|token)\\s*=\\s*[A-Za-z0-9_+./=-]{12,}(?=\\s|;|$)",
+          "kind": "assigned-credential"
+        }
+      ],
+      "message": "hardcoded credential literal",
+      "severity": "error"
+    }
+  ]
+}
