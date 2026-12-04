@@ -1,4 +1,3 @@
-/* Native, event-driven telemetry display. Build with make. */
 #include <gtk/gtk.h>
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
@@ -15,6 +14,7 @@
 
 typedef struct {
     JsonParser *parser;
+    GHashTable *temperatures;
     gboolean connected;
     GtkWidget *window, *area;
     SoupSession *session;
@@ -69,6 +69,22 @@ static gboolean boolean(JsonObject *o, const char *key) {
 static JsonObject *root(App *a) {
     return a->parser ? object_node(json_parser_get_root(a->parser)) : NULL;
 }
+/* Partial sensor polls must not erase readings or move the remaining rows. */
+static void retain_temperatures(App *a, JsonObject *payload) {
+    JsonArray *sensors = array(object(payload, "server"), "temperatures");
+    guint count = sensors ? json_array_get_length(sensors) : 0;
+    for (guint i = 0; i < count; i++) {
+        JsonObject *sensor = object_node(json_array_get_element(sensors, i));
+        const char *label = string(sensor, "label", NULL);
+        double celsius = number(sensor, "celsius");
+        if (!label || !isfinite(celsius)) continue;
+        if (!a->temperatures)
+            a->temperatures = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+        double *value = g_new(double, 1);
+        *value = celsius;
+        g_hash_table_replace(a->temperatures, g_strdup(label), value);
+    }
+}
 /* Reject invalid roots without losing the last good snapshot. */
 static gboolean accept_payload(App *a, const char *data, gssize length) {
     if (!data || length == 0) return FALSE;
@@ -78,6 +94,7 @@ static gboolean accept_payload(App *a, const char *data, gssize length) {
         && object_node(json_parser_get_root(p));
     g_clear_error(&error);
     if (!ok) { g_object_unref(p); return FALSE; }
+    retain_temperatures(a, object_node(json_parser_get_root(p)));
     g_clear_object(&a->parser);
     a->parser = p;
     return TRUE;
@@ -99,10 +116,6 @@ static gboolean accept_payload(App *a, const char *data, gssize length) {
 #define C1   M
 #define C2   (M + COL + 42.0)
 #define C3   (M + 2 * (COL + 42.0))
-/* The sensor band splits the right two columns in half. */
-#define SW   320.0
-#define S1   C2
-#define S2   (C2 + 354.0)
 #define SPARK_MAX 4
 
 typedef struct { double r, g, b; } Rgb;
@@ -163,8 +176,7 @@ static void ledger(cairo_t *cr, double x, double y, double width, double reserve
     text(cr, label, x, y, T_META, INK_FAINT, MAX(width - reserve, 40), FALSE);
     text(cr, value, x, y, T_LEDGER, INK, width, TRUE);
 }
-/* A reading is one number with its unit set small against it, recoloured when
-   it crosses a limit. Returns the drawn width so a trend can follow it. */
+/* The returned width reserves space for the following trend. */
 static double reading(cairo_t *cr, double x, double y, double size, double width,
                       double value, const char *unit, double alert) {
     char shown[64];
@@ -290,7 +302,7 @@ static void section(cairo_t *cr, double y, const char *label,
 }
 static void rate(char *s, gsize len, double v) {
     if (!isfinite(v) || v < 0) g_strlcpy(s, "—", len);
-    /* Bytes/second to decimal bits/second: one multiply, no division. */
+    /* Feed rates are bytes/second; display labels use decimal bits/second. */
     else if (v >= 125000) g_snprintf(s, len, "%.1f Mbps", v * 0.000008);
     else g_snprintf(s, len, "%.1f Kbps", v * 0.008);
 }
@@ -335,26 +347,7 @@ static void ago(char *s, gsize len, double v) {
     else if (v < 5400) g_snprintf(s, len, "%.0f min ago", v / 60);
     else g_snprintf(s, len, "%.1f h ago", v / 3600);
 }
-/* load_average is a bare array, so index it directly rather than by name. */
-static void load_at(char *s, gsize len, JsonArray *a, guint index) {
-    JsonNode *n = a && index < json_array_get_length(a) ? json_array_get_element(a, index) : NULL;
-    double v = NAN;
-    if (n && JSON_NODE_HOLDS_VALUE(n)) {
-        GType t = json_node_get_value_type(n);
-        if (t == G_TYPE_DOUBLE || t == G_TYPE_INT64) v = json_node_get_double(n);
-    }
-    if (!isfinite(v)) g_strlcpy(s, "—", len);
-    else g_snprintf(s, len, "%.2f", v);
-}
-/* Sensors are sorted by name, not by value: a wall display that reorders its
-   rows every three seconds is harder to read than one that is stable. */
-typedef struct { const char *label; double celsius; } Sensor;
-static gint sensor_order(const void *a, const void *b) {
-    const Sensor *x = a, *y = b;
-    return g_strcmp0(x->label, y->label);
-}
-/* Both hosts use the same coordinates and hierarchy. Only the middle row is
-   device-specific: GPU readings on the workstation, load averages on server. */
+/* Both hosts share the same GPU row so that readings line up across cards. */
 static void host_card(cairo_t *cr, double top, JsonObject *host, JsonArray *history,
                       gboolean workstation, gboolean online, const char *status) {
     char value[96];
@@ -369,20 +362,9 @@ static void host_card(cairo_t *cr, double top, JsonObject *host, JsonArray *hist
          workstation ? "cpu_temp" : "temperature", workstation ? 85 : 75);
     hero(cr, C3, top + 110, "MEMORY", number(memory, "percent"), "%", history, "ram", 90);
     rule(cr, M, top + 312, CW);
-    if (workstation) {
-        large(cr, C1, top + 346, "GPU LOAD", number(host, "gpu_percent"), "%", history, "gpu", 0);
-        large(cr, C2, top + 346, "GPU TEMP", number(host, "gpu_temp_celsius"), "°C", history, "gpu_temp", 80);
-        large(cr, C3, top + 346, "GPU POWER", number(host, "gpu_power_watts"), "W", history, "gpu_power", 0);
-    } else {
-        JsonArray *loads = array(host, "load_average");
-        const char *labels[] = {"LOAD / 1 MIN", "LOAD / 5 MIN", "LOAD / 15 MIN"};
-        const double columns[] = {C1, C2, C3};
-        for (guint i = 0; i < 3; i++) {
-            text(cr, labels[i], columns[i], top + 346, T_LABEL, INK_DIM, COL, FALSE);
-            load_at(value, sizeof value, loads, i);
-            text(cr, value, columns[i], top + 402, T_LARGE, INK, COL, FALSE);
-        }
-    }
+    large(cr, C1, top + 346, "GPU LOAD", number(host, "gpu_percent"), "%", history, "gpu", 0);
+    large(cr, C2, top + 346, "GPU TEMP", number(host, "gpu_temp_celsius"), "°C", history, "gpu_temp", 80);
+    large(cr, C3, top + 346, "GPU POWER", number(host, "gpu_power_watts"), "W", history, "gpu_power", 0);
     rule(cr, M, top + 426, CW);
     capacity(value, sizeof value, number(memory, "used_bytes"), number(memory, "total_bytes"));
     ledger(cr, C1, top + 462, COL, 235, "USED", value);
@@ -401,11 +383,58 @@ static void host_card(cairo_t *cr, double top, JsonObject *host, JsonArray *hist
     if (workstation) detail = g_strdup_printf("Agent %s", string(host, "agent_version", "—"));
     else { char duration[64]; uptime(duration, sizeof duration, number(host, "uptime_seconds"));
         detail = g_strdup_printf("Uptime  %s", duration); }
-    text(cr, detail, C1, top + 550, T_META, INK_FAINT, COL, FALSE);
+    text(cr, detail, C1, top + 578, T_META, INK_FAINT, COL, FALSE);
     g_free(detail);
+    JsonObject *vram = object(host, "gpu_memory");
+    capacity(value, sizeof value, number(vram, "used_bytes"), number(vram, "total_bytes"));
+    ledger(cr, C1, top + 530, COL, 235, "VRAM", value);
     const char *down[] = {"network_down"}, *up[] = {"network_up"};
     spark(cr, history, down, 1, C2, top + 490, COL, 70, NULL);
     spark(cr, history, up, 1, C3, top + 490, COL, 70, NULL);
+}
+
+static double storage_temperature(App *a) {
+    double result = NAN;
+    if (!a->temperatures) return result;
+    GHashTableIter iter;
+    gpointer label, value;
+    g_hash_table_iter_init(&iter, a->temperatures);
+    while (g_hash_table_iter_next(&iter, &label, &value)) {
+        char *lower = g_ascii_strdown(label, -1);
+        if (strstr(lower, "nvme") && strstr(lower, "composite") && isfinite(*(double *)value))
+            result = isfinite(result) ? MAX(result, *(double *)value) : *(double *)value;
+        g_free(lower);
+    }
+    return result;
+}
+
+static void mini_card(cairo_t *cr, JsonObject *mini) {
+    char value[96], duration[64];
+    text(cr, "MINI PC", C2, 1520, T_LABEL, INK_DIM, COL, FALSE);
+    ago(duration, sizeof duration, number(mini, "age_seconds"));
+    g_snprintf(value, sizeof value, "%s · %s", string(mini, "machine", "miniserver"), boolean(mini, "online") ? duration : "No data");
+    text(cr, value, C3, 1520, T_META, INK_DIM, COL, TRUE);
+    JsonObject *memory = object(mini, "memory"), *disk = object(mini, "disk");
+    text(cr, "CPU LOAD", C2, 1568, T_LABEL, INK_DIM, COL, FALSE);
+    reading(cr, C2, 1624, T_LARGE, COL, number(mini, "cpu_percent"), "%", 0);
+    text(cr, "MEMORY", C3, 1568, T_LABEL, INK_DIM, COL, FALSE);
+    reading(cr, C3, 1624, T_LARGE, COL, number(memory, "percent"), "%", 90);
+    uptime(duration, sizeof duration, number(mini, "uptime_seconds"));
+    g_snprintf(value, sizeof value, "Uptime  %s", duration);
+    text(cr, value, C2, 1650, T_META, INK_FAINT, COL, FALSE);
+    capacity(value, sizeof value, number(memory, "used_bytes"), number(memory, "total_bytes"));
+    text(cr, value, C3, 1650, T_META, INK_FAINT, COL, FALSE);
+    text(cr, "CPU TEMP", C2, 1690, T_LABEL, INK_DIM, COL, FALSE);
+    reading(cr, C2, 1746, T_LARGE, COL, number(mini, "cpu_temp_celsius"), "°C", 80);
+    text(cr, "SYSTEM DISK", C3, 1690, T_LABEL, INK_DIM, COL, FALSE);
+    reading(cr, C3, 1746, T_LARGE, COL, number(disk, "percent"), "%", 90);
+    capacity(value, sizeof value, number(disk, "used_bytes"), number(disk, "total_bytes"));
+    text(cr, value, C3, 1772, T_META, INK_FAINT, COL, FALSE);
+    JsonObject *network = object(mini, "network");
+    rate(value, sizeof value, number(network, "received_bps"));
+    ledger(cr, C2, 1824, COL, 180, "DOWN", value);
+    rate(value, sizeof value, number(network, "transmitted_bps"));
+    ledger(cr, C3, 1824, COL, 180, "UP", value);
 }
 
 static void render(App *a, cairo_t *cr, int width, int height) {
@@ -416,6 +445,8 @@ static void render(App *a, cairo_t *cr, int width, int height) {
     cairo_scale(cr, scale, scale);
     JsonObject *r = root(a), *pc = object(r, "main_pc"), *srv = object(r, "server");
     gboolean live = a->connected && boolean(pc, "online");
+    JsonNode *pc_policy = member(object(r, "display_policy"), "online");
+    JsonNode *server_age = member(srv, "age_seconds");
     char s[128], value[64], status[160];
 
     text(cr, "RTK / HARDWARE TELEMETRY", M, 50, 14, INK_DIM, CW * .5, FALSE);
@@ -426,14 +457,24 @@ static void render(App *a, cairo_t *cr, int width, int height) {
     rule(cr, M, 84, CW);
 
     if (!a->connected) g_strlcpy(status, "Stale data", sizeof status);
+    else if (!pc || (pc_policy && JSON_NODE_HOLDS_NULL(pc_policy)))
+        g_strlcpy(status, "Waiting for PC report", sizeof status);
     else if (!live) g_strlcpy(status, "Offline · last readings", sizeof status);
     else {
         ago(value, sizeof value, number(pc, "age_seconds"));
         g_snprintf(status, sizeof status, "Online · %s", value);
     }
     host_card(cr, 104, pc, array(r, "history"), TRUE, live, status);
-    host_card(cr, 742, srv, array(r, "server_history"), FALSE, a->connected && srv,
-              !a->connected ? "Stale data" : srv ? "Online" : "No data");
+    gboolean server_live = a->connected && srv && (!member(srv, "online") || boolean(srv, "online"));
+    if (!a->connected) g_strlcpy(status, "Stale data", sizeof status);
+    else if (!srv || (!server_live && server_age && JSON_NODE_HOLDS_NULL(server_age)))
+        g_strlcpy(status, "No server readings", sizeof status);
+    else if (!server_live) g_strlcpy(status, "Offline · last readings", sizeof status);
+    else {
+        ago(value, sizeof value, number(srv, "age_seconds"));
+        g_snprintf(status, sizeof status, "Online · %s", value);
+    }
+    host_card(cr, 742, srv, array(r, "server_history"), FALSE, server_live, status);
 
     /* Room readings belong to the shared environment, outside either host. */
     panel(cr, 60, 1374, 1080, 86);
@@ -447,7 +488,6 @@ static void render(App *a, cairo_t *cr, int width, int height) {
     else g_strlcpy(value, "—", sizeof value);
     ledger(cr, C3, 1425, COL, 110, "HUMIDITY", value);
 
-    /* ---- storage and every sensor the host reports ---- */
     panel(cr, 60, 1484, 1080, 372);
     text(cr, "STORAGE", C1, 1520, T_LABEL, INK_DIM, COL, FALSE);
     JsonArray *disks = array(srv, "filesystems");
@@ -464,31 +504,20 @@ static void render(App *a, cairo_t *cr, int width, int height) {
         capacity(value, sizeof value, number(d, "used_bytes"), number(d, "total_bytes"));
         text(cr, value, C1, row + 30, T_META, INK_FAINT, COL, FALSE);
     }
-    text(cr, "SENSORS", S1, 1520, T_LABEL, INK_DIM, CW - COL, FALSE);
-    JsonArray *sensors = array(srv, "temperatures");
-    guint total = sensors ? json_array_get_length(sensors) : 0;
-    Sensor *list = g_new0(Sensor, MAX(total, 1u));
-    guint found = 0;
-    for (guint i = 0; i < total; i++) {
-        JsonObject *t = object_node(json_array_get_element(sensors, i));
-        if (!t) continue;
-        list[found].label = string(t, "label", "sensor");
-        list[found].celsius = number(t, "celsius");
-        found++;
+    double ssd = storage_temperature(a);
+    if (isfinite(ssd)) g_snprintf(value, sizeof value, "%.1f °C", ssd);
+    else g_strlcpy(value, "—", sizeof value);
+    ledger(cr, C1, 1832, COL, 130, "SERVER SSD", value);
+    paint(cr, INK_RULE);
+    cairo_move_to(cr, C2 - 21, 1508); cairo_line_to(cr, C2 - 21, 1832); cairo_stroke(cr);
+    mini_card(cr, object(r, "mini_pc"));
+    JsonObject *health = object(r, "service_health");
+    if (health) {
+        JsonObject *counts = object(health, "counts");
+        gboolean alert = number(counts, "down") > 0 || number(counts, "warn") > 0 || number(counts, "unknown") > 0;
+        text(cr, string(health, "summary", ""), M, 1880, T_META, alert ? INK_ALERT : INK_DIM, CW, FALSE);
+        text(cr, string(health, "issue", ""), M, 1905, 14, alert ? INK_DIM : INK_FAINT, CW, FALSE);
     }
-    qsort(list, found, sizeof *list, sensor_order);
-    guint slots = found > 12 ? 11 : found;
-    for (guint i = 0; i < slots; i++) {
-        double x = i % 2 ? S2 : S1, y = 1568 + 48 * (i / 2);
-        if (isfinite(list[i].celsius)) g_snprintf(value, sizeof value, "%.1f °C", list[i].celsius);
-        else g_strlcpy(value, "—", sizeof value);
-        ledger(cr, x, y, SW, 100, list[i].label, value);
-    }
-    if (found > slots) {
-        g_snprintf(s, sizeof s, "+%u more", found - slots);
-        ledger(cr, S1 + (slots % 2 ? 354 : 0), 1568 + 48 * (slots / 2), SW, 100, s, "");
-    }
-    g_free(list);
     cairo_restore(cr);
 }
 static gboolean draw(GtkWidget *area, cairo_t *cr, gpointer data) {
@@ -581,6 +610,9 @@ static const char *sample =
     "\"gpu_percent\":36.4,\"cpu_temp_celsius\":54.2,\"gpu_temp_celsius\":49.0,\"gpu_power_watts\":112.0,"
     "\"network\":{\"received_bps\":2400000,\"transmitted_bps\":180000}},"
     "\"server\":{\"machine\":\"eruinserver\",\"cpu_percent\":12.8,"
+    "\"gpu_name\":\"NVIDIA GeForce RTX 3070\",\"gpu_percent\":12.4,\"gpu_temp_celsius\":41.0,"
+    "\"gpu_power_watts\":22.2,\"gpu_power_limit_watts\":100,"
+    "\"gpu_memory\":{\"used_bytes\":6542065664,\"total_bytes\":8589934592,\"percent\":76.2},"
     "\"memory\":{\"total_bytes\":15957516288,\"used_bytes\":5794422784,\"percent\":23.6},"
     "\"temperature\":{\"label\":\"coretemp Package id 0\",\"celsius\":39.0},"
     "\"temperatures\":[{\"label\":\"acpitz\",\"celsius\":27.8},{\"label\":\"acpitz temp1_input\",\"celsius\":27.8},"
@@ -620,7 +652,59 @@ static gboolean preview(App *a, const char *path) {
     if (result != CAIRO_STATUS_SUCCESS) g_printerr("Preview: %s\n", cairo_status_to_string(result));
     return result == CAIRO_STATUS_SUCCESS;
 }
+static void test_sensor_retention(void) {
+    App a = {0};
+    g_assert_true(accept_payload(&a, "{\"server\":{\"temperatures\":[null,{},"
+        "{\"label\":\"unknown\",\"celsius\":null}]}}", -1));
+    g_assert_null(a.temperatures);
+    g_assert_true(accept_payload(&a, "{\"server\":{\"temperatures\":["
+        "{\"label\":\"CPU\",\"celsius\":37},{\"label\":\"NVMe\",\"celsius\":40.9}]}}", -1));
+    cairo_surface_t *before = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1200, 1920);
+    cairo_t *cr = cairo_create(before);
+    render(&a, cr, 1200, 1920);
+    cairo_destroy(cr);
+    cairo_surface_flush(before);
+    const char *gaps[] = {"{}", "{\"server\":null}", "{\"server\":{}}",
+        "{\"server\":{\"temperatures\":[]}}", "{\"server\":{\"temperatures\":null}}",
+        "{\"server\":{\"temperatures\":false}}",
+        "{\"server\":{\"temperatures\":[null,false,{},"
+        "{\"label\":\"CPU\",\"celsius\":null},{\"label\":\"NVMe\",\"celsius\":\"NaN\"},"
+        "{\"label\":\"CPU\",\"celsius\":\"inf\"},{\"label\":\"NVMe\",\"celsius\":\"bad\"}]}}"};
+    for (guint i = 0; i < G_N_ELEMENTS(gaps); i++) {
+        g_assert_true(accept_payload(&a, gaps[i], -1));
+        g_assert_cmpuint(g_hash_table_size(a.temperatures), ==, 2);
+        g_assert_cmpfloat(*(double *)g_hash_table_lookup(a.temperatures, "CPU"), ==, 37);
+        g_assert_cmpfloat(*(double *)g_hash_table_lookup(a.temperatures, "NVMe"), ==, 40.9);
+        cairo_surface_t *after = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1200, 1920);
+        cr = cairo_create(after);
+        render(&a, cr, 1200, 1920);
+        cairo_destroy(cr);
+        cairo_surface_flush(after);
+        /* Compare the actual sensor rows, including their order and positions. */
+        for (int y = 1540; y < 1840; y++) {
+            const unsigned char *b = cairo_image_surface_get_data(before)
+                + y * cairo_image_surface_get_stride(before) + 440 * 4;
+            const unsigned char *v = cairo_image_surface_get_data(after)
+                + y * cairo_image_surface_get_stride(after) + 440 * 4;
+            g_assert_cmpint(memcmp(b, v, (1120 - 440) * 4), ==, 0);
+        }
+        cairo_surface_destroy(after);
+    }
+    cairo_surface_destroy(before);
+    g_assert_true(accept_payload(&a, "{\"server\":{\"temperatures\":["
+        "{\"label\":\"NVMe\",\"celsius\":\"42.5\"},"
+        "{\"label\":\"new sensor\",\"celsius\":0}]}}", -1));
+    g_assert_cmpuint(g_hash_table_size(a.temperatures), ==, 3);
+    g_assert_cmpfloat(*(double *)g_hash_table_lookup(a.temperatures, "CPU"), ==, 37);
+    g_assert_cmpfloat(*(double *)g_hash_table_lookup(a.temperatures, "NVMe"), ==, 42.5);
+    g_assert_cmpfloat(*(double *)g_hash_table_lookup(a.temperatures, "new sensor"), ==, 0);
+    g_assert_false(accept_payload(&a, "{", -1));
+    g_assert_cmpfloat(*(double *)g_hash_table_lookup(a.temperatures, "NVMe"), ==, 42.5);
+    g_clear_object(&a.parser);
+    g_clear_pointer(&a.temperatures, g_hash_table_unref);
+}
 static int self_test(void) {
+    test_sensor_retention();
     App a = {0};
     g_assert_true(accept_payload(&a, "{\"n\":\"4.2\",\"bad\":true,\"null\":null}", -1));
     g_assert_cmpfloat(number(root(&a), "n"), ==, 4.2);
@@ -655,6 +739,8 @@ static int self_test(void) {
     g_assert_false(g_cancellable_is_cancelled(request.cancel));
     g_object_unref(request.cancel);
     const char *cases[] = {"{}", "{\"main_pc\":false,\"server\":[],\"history\":[null,1,{}]}",
+        "{\"main_pc\":{\"online\":false},\"display_policy\":{\"online\":null},"
+        "\"server\":{\"online\":false,\"age_seconds\":null},\"mini_pc\":{\"online\":true}}",
         "{\"main_pc\":{\"machine\":\"긴 이름 한국어 workstation\",\"cpu_percent\":null,\"memory\":false},"
         "\"server\":{\"filesystems\":[null,{},false],\"network\":null}}"};
     cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1200, 1920);
@@ -672,14 +758,17 @@ static int self_test(void) {
     a.connected = FALSE; render(&a, cr, 600, 960);
     g_assert_cmpint(cairo_status(cr), ==, CAIRO_STATUS_SUCCESS);
     cairo_destroy(cr); cairo_surface_destroy(s); g_clear_object(&a.parser);
-    g_print("Self-test passed: parsing, malformed data, retained snapshot, formatting, request deadline, rendering.\n");
+    g_clear_pointer(&a.temperatures, g_hash_table_unref);
+    g_print("Self-test passed: parsing, malformed data, retained snapshot, sensor retention, formatting, request deadline, rendering.\n");
     return 0;
 }
 int main(int argc, char **argv) {
     App a = {0};
     if (argc == 2 && strcmp(argv[1], "--self-test") == 0) return self_test();
     if (argc == 3 && strcmp(argv[1], "--preview") == 0) {
-        load_sample(&a); gboolean ok = preview(&a, argv[2]); g_clear_object(&a.parser); return ok ? 0 : 1;
+        load_sample(&a); gboolean ok = preview(&a, argv[2]); g_clear_object(&a.parser);
+        g_clear_pointer(&a.temperatures, g_hash_table_unref);
+        return ok ? 0 : 1;
     }
     if (argc != 1) {
         g_printerr("Usage: %s [--self-test | --preview FILE.png]\n", argv[0]); return 2;
@@ -712,5 +801,6 @@ int main(int argc, char **argv) {
     g_cancellable_cancel(a.cancel); soup_session_abort(a.session);
     while (a.pending) g_main_context_iteration(NULL, TRUE);
     g_clear_object(&a.cancel); g_clear_object(&a.session); g_clear_object(&a.parser);
+    g_clear_pointer(&a.temperatures, g_hash_table_unref);
     return 0;
 }
