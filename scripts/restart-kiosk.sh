@@ -6,5 +6,5 @@ exec 9>"$kiosk_dir/launch.lock"
 flock -x 9
 stop_dashboard
 launch_dashboard
-tail -2 "$log"
+tail -n 2 "$log"
 echo "done"
