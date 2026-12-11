@@ -1,0 +1,8 @@
+[Unit]
+Description=Native C GTK hardware monitor
+PartOf=minipc-display.target
+[Service]
+ExecStart=/home/eruin/project/rtk-hardware-monitor/hardware-dashboard
+Environment=GDK_BACKEND=x11
+Restart=always
+RestartSec=3
