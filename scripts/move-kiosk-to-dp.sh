@@ -12,12 +12,19 @@ elif [[ -S /run/user/1000/wayland-1 ]]; then
 fi
 
 restore_watchdog() {
-    systemctl --user start eruin-kiosk-watchdog.service 2>/dev/null || true
+    systemctl --user start eruin-kiosk-watchdog.service 2>/dev/null ||
+        echo "Cannot restore eruin-kiosk-watchdog.service after legacy kiosk setup" >&2
 }
 trap restore_watchdog EXIT
 
-systemctl --user stop eruin-kiosk-watchdog.service 2>/dev/null || true
-pkill -f 'firefox.*127.0.0.1:8088' 2>/dev/null || true
+systemctl --user stop eruin-kiosk-watchdog.service 2>/dev/null ||
+    echo "Cannot stop eruin-kiosk-watchdog.service for legacy kiosk setup" >&2
+pkill -f 'firefox.*127.0.0.1:8088' 2>/dev/null || {
+    result=$?
+    if (( result > 1 )); then
+        echo "Cannot stop legacy kiosk Firefox process (pkill exit $result)" >&2
+    fi
+}
 sleep 2
 
 gdctl set -P -l logical \
