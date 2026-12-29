@@ -3,10 +3,11 @@
 umask 077
 readonly runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 readonly kiosk_dir="$runtime_dir/rtk-hardware-monitor"
-readonly app="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/hardware-dashboard"
-readonly app_pattern="$(printf '%s' "$app" | sed 's/[][(){}.^$*+?|\\]/\\&/g')"
+app="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/hardware-dashboard"
+app_pattern="$(printf '%s' "$app" | sed 's/[][(){}.^$*+?|\\]/\\&/g')"
 readonly log="$kiosk_dir/hardware-dashboard.log"
-readonly app_uid="$(id -u)"
+app_uid="$(id -u)"
+readonly app app_pattern app_uid
 
 private_directory() {
     [[ -d "$1" && ! -L "$1" && -O "$1" ]] &&
@@ -16,7 +17,10 @@ if ! private_directory "$runtime_dir"; then
     echo "A private, owned XDG_RUNTIME_DIR is required: $runtime_dir" >&2
     exit 1
 fi
-mkdir -m 700 -p -- "$kiosk_dir"
+# Another launcher may create the directory concurrently.
+if [[ ! -d "$kiosk_dir" ]]; then
+    mkdir -m 700 -- "$kiosk_dir" || [[ -d "$kiosk_dir" ]]
+fi
 if ! private_directory "$kiosk_dir" || [[ -L "$log" ]] ||
     [[ -e "$log" && ( ! -f "$log" || ! -O "$log" ) ]]; then
     echo "Unsafe kiosk state directory or log: $kiosk_dir" >&2
