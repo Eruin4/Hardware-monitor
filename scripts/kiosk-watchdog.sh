@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+# shellcheck source-path=SCRIPTDIR source=kiosk-common.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/kiosk-common.sh"
 
 readonly url=http://127.0.0.1:8088/health
